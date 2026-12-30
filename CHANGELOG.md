@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [1.20.6.6]
+
+### Fixed
+
+- Restore original titles and descriptions in the updated desktop and mobile YouTube description panels
+- Keep the new video's text visible while its original metadata is unavailable or the channel is excluded
+
 ## [1.20.6.5]
 
 ### Changed
