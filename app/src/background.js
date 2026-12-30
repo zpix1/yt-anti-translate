@@ -157,15 +157,20 @@ async function untranslateCurrentVideo() {
   }
 
   const fakeNodeID = "yt-anti-translate-fake-node-current-video";
-  const originalNodeSelector = `#title > h1 > yt-formatted-string:not(#${fakeNodeID}), .slim-video-information-title ${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}:not(#${fakeNodeID})`;
-  const originalNodePartialSelector = `yt-formatted-string:not(#${fakeNodeID}), ${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}:not(#${fakeNodeID})`;
+  const isMobile = window.YoutubeAntiTranslate.isMobile();
+  const attributedTitle = `${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}:not(#${fakeNodeID})`;
+  const desktopTitle = `yt-formatted-string:not(#${fakeNodeID})`;
+  const originalNodeSelector = isMobile
+    ? `.slim-video-information-title ${attributedTitle},
+       ytm-watch yt-video-metadata-view-model .ytVideoMetadataViewModelTitle > ${attributedTitle}`
+    : `#title > h1 > ${desktopTitle}`;
 
   await createOrUpdateUntranslatedFakeNode(
     fakeNodeID,
     originalNodeSelector,
-    originalNodePartialSelector,
+    isMobile ? attributedTitle : desktopTitle,
     () => document.location.href,
-    "div",
+    isMobile ? "span" : "div",
     false,
     true,
   );
@@ -257,14 +262,18 @@ async function untranslateCurrentChannelEmbeddedVideoTitle() {
   );
 }
 
-// Added: Untranslate main video title for the mobile (m.youtube.com) layout
-async function untranslateCurrentMobileVideoDescriptionHeader() {
-  if (!window.YoutubeAntiTranslate.isMobile()) {
+// The watch page repeats the title in the desktop and mobile description panels.
+async function untranslateCurrentVideoDescriptionHeader() {
+  const isWatch = window.location.pathname === "/watch";
+  if (!isWatch && !window.YoutubeAntiTranslate.isMobile()) {
     return;
   }
   const fakeNodeID = "yt-anti-translate-fake-node-mobile-video-description";
-  const originalNodeSelector = `ytm-video-description-header-renderer .title > span${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}:not(#${fakeNodeID})`;
   const originalNodePartialSelector = `span${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}:not(#${fakeNodeID})`;
+  const legacySelector = `ytm-video-description-header-renderer .title > ${originalNodePartialSelector}`;
+  const originalNodeSelector = isWatch
+    ? `${legacySelector}, :is(ytd-structured-description-content-renderer, ytm-structured-description-content-renderer) .ytVideoTitleHeaderViewModelTitle > ${originalNodePartialSelector}`
+    : legacySelector;
 
   await createOrUpdateUntranslatedFakeNode(
     fakeNodeID,
@@ -272,7 +281,7 @@ async function untranslateCurrentMobileVideoDescriptionHeader() {
     originalNodePartialSelector,
     () => document.location.href,
     "span",
-    true,
+    !isWatch,
   );
 }
 
@@ -385,21 +394,24 @@ async function createOrUpdateUntranslatedFakeNode(
   ) {
     const settings = await window.YoutubeAntiTranslate.getSettings();
 
-    let translatedElement = window.YoutubeAntiTranslate.getFirstVisible(
-      window.YoutubeAntiTranslate.querySelectorAll(originalNodeSelector),
-    );
+    const titleCandidates =
+      window.YoutubeAntiTranslate.querySelectorAll(originalNodeSelector);
+    let translatedElement =
+      window.YoutubeAntiTranslate.getFirstVisible(titleCandidates);
 
-    if (!translatedElement || !translatedElement.textContent) {
+    if (
+      translatedElement?.classList.contains("cbCustomTitle") &&
+      !translatedElement.textContent
+    ) {
+      const fallbackSelector = `${originalNodeSelector}:not(.cbCustomTitle)`;
       translatedElement = window.YoutubeAntiTranslate.getFirstVisible(
-        window.YoutubeAntiTranslate.querySelectorAll(
-          `${originalNodeSelector}:not(.cbCustomTitle)`,
+        Array.from(titleCandidates).filter((candidate) =>
+          candidate.matches(fallbackSelector),
         ),
       );
     }
 
-    const fakeNode = window.YoutubeAntiTranslate.querySelector(
-      `#${fakeNodeID}`,
-    );
+    let fakeNode = window.YoutubeAntiTranslate.querySelector(`#${fakeNodeID}`);
 
     if (
       (!fakeNode || !fakeNode.textContent) &&
@@ -408,10 +420,9 @@ async function createOrUpdateUntranslatedFakeNode(
       return;
     }
 
+    const targetUrl = getUrl(translatedElement ?? fakeNode);
     const getUrlForElement =
-      window.YoutubeAntiTranslate.stripNonEssentialParams(
-        getUrl(translatedElement ?? fakeNode),
-      );
+      window.YoutubeAntiTranslate.stripNonEssentialParams(targetUrl);
 
     // Ignore advertisement video
     if (window.YoutubeAntiTranslate.isAdvertisementHref(getUrlForElement)) {
@@ -427,6 +438,25 @@ async function createOrUpdateUntranslatedFakeNode(
     if (!videoId) {
       // If the link is not a video/short do not proceed further
       return;
+    }
+    const isWatchTitle =
+      location.pathname === "/watch" && targetUrl === location.href;
+    // Reveal the native title before a potentially failed or excluded lookup.
+    if (
+      isWatchTitle &&
+      fakeNode &&
+      (fakeNode.getAttribute("video-id") !== videoId ||
+        (translatedElement &&
+          !window.YoutubeAntiTranslate.isVisible(fakeNode, false)))
+    ) {
+      const native = fakeNode.previousElementSibling;
+      if (native?.matches(originalNodePartialSelector)) {
+        native.style.removeProperty("display");
+        native.style.removeProperty("visibility");
+        translatedElement ??= native;
+      }
+      fakeNode.remove();
+      fakeNode = null;
     }
     let response = await cachedRequest(
       "https://www.youtube.com/oembed?url=" + getUrlForElement,
@@ -487,6 +517,13 @@ async function createOrUpdateUntranslatedFakeNode(
     }
 
     if (settings.untranslateTitle) {
+      if (
+        !(translatedElement ?? fakeNode)?.isConnected ||
+        (isWatchTitle &&
+          videoId !== window.YoutubeAntiTranslate.getCurrentVideoId())
+      ) {
+        return;
+      }
       let oldTitle = translatedElement?.textContent;
 
       if (!oldTitle && fakeNode) {
@@ -513,6 +550,15 @@ async function createOrUpdateUntranslatedFakeNode(
             oldTitle,
             realTitle,
           );
+        } else if (
+          window.location.pathname === "/watch" &&
+          window.YoutubeAntiTranslate.isMobile() &&
+          document.title === "YouTube" &&
+          window.YoutubeAntiTranslate.extractVideoIdFromUrl(
+            document.location.href,
+          ) === videoId
+        ) {
+          document.title = realTitle + " - YouTube";
         }
       }
 
@@ -919,10 +965,13 @@ async function untranslateOtherVideos(intersectElements = null, mutations) {
           }
         }
 
-        // Get thumbnail container elements
+        // Skip YouTube's hover previews even before their animated source loads.
         const thumbnailElements = video.querySelectorAll(
-          `yt-thumbnail-view-model img:not(.ytd-moving-thumbnail-renderer),
-          img[src*="i.ytimg.com"]:not(.ytd-moving-thumbnail-renderer):not([src*="ytimg.com/an_webp/"]),
+          `:is(yt-thumbnail-view-model img, img[src*="i.ytimg.com"]):not(
+            .ytd-moving-thumbnail-renderer,
+            .ytAnimatedThumbnailOverlayViewModelHost img,
+            [src*="ytimg.com/an_webp/"]
+          ),
           div[style*="i.ytimg.com"][style*="background-image"]`,
         );
         if (!thumbnailElements || thumbnailElements.length === 0) {
@@ -954,6 +1003,8 @@ async function untranslateOtherVideos(intersectElements = null, mutations) {
             yt-content-metadata-view-model ${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR} a,
             .ytd-channel-name a.yt-simple-endpoint,
             .ytd-playlist-panel-video-renderer #byline,
+            #attributed-channel-name yt-text-view-model > ${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR} > span,
+            .ytmBadgeAndBylineRendererItemByline > ${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR},
             div.media-item-metadata .YtmBadgeAndBylineRendererHost span${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR},
             .YtmCompactMediaItemByline span${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}`,
           ),
@@ -1137,6 +1188,7 @@ async function untranslateOtherVideos(intersectElements = null, mutations) {
 
                 if (
                   imageSrc.includes("https://i.ytimg.com/vi/") || // path of not-localized thumbnails
+                  thumbnailElement.src?.includes("ytimg.com/an_webp/") ||
                   imageSrc.includes("?youtube-anti-translate")
                 ) {
                   continue;
@@ -1159,8 +1211,12 @@ async function untranslateOtherVideos(intersectElements = null, mutations) {
                 }
                 // Only update if the thumbnail is different
                 if (!imageSrc.includes(originalThumbnail)) {
+                  const previousSrc = thumbnailElement.getAttribute("src");
                   const { width, height } =
                     await window.YoutubeAntiTranslate.getImageSize(imageSrc);
+                  if (thumbnailElement.getAttribute("src") !== previousSrc) {
+                    continue;
+                  }
                   if (thumbnailElement.matches("[style*='background-image']")) {
                     thumbnailElement.style.backgroundImage = `url("${originalThumbnail}?youtube-anti-translate=${Date.now()}")`;
                   } else {
@@ -2240,8 +2296,8 @@ async function untranslate(mutations) {
     settings.untranslateTitle || settings.untranslateThumbnail
       ? untranslateOtherShortsVideos()
       : Promise.resolve();
-  const currentMobileVideoDescriptionPromise = settings.untranslateTitle
-    ? untranslateCurrentMobileVideoDescriptionHeader()
+  const currentVideoDescriptionPromise = settings.untranslateTitle
+    ? untranslateCurrentVideoDescriptionHeader()
     : Promise.resolve();
   const currentMobileFeaturedVideoChannel = settings.untranslateTitle
     ? untranslateCurrentMobileFeaturedVideoChannel()
@@ -2275,7 +2331,7 @@ async function untranslate(mutations) {
     currentShortDescriptionPanelPromise,
     currentShortVideoLinksPromise,
     otherShortsPromise,
-    currentMobileVideoDescriptionPromise,
+    currentVideoDescriptionPromise,
     currentMobileFeaturedVideoChannel,
     currentEmbeddedVideoMobileFullScreenPromise,
     currentPlayerThumbnailPromise,

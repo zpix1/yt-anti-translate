@@ -1,6 +1,8 @@
 // Constants
-const DESCRIPTION_SELECTOR =
-  "#description-inline-expander, ytd-expander#description, .expandable-video-description-body-main, .expandable-video-description-container, #collapsed-string, #expanded-string, #anchored-panel ytd-text-inline-expander";
+const DESKTOP_PANEL = "ytd-expandable-video-description-body-renderer";
+const MOBILE_CARD =
+  "ytm-structured-description-content-renderer yt-card-view-model yt-rich-text-list-view-model truncated-text-content:not(.ytTruncatedTextHiddenTextContent)";
+const DESCRIPTION_SELECTOR = `#description-inline-expander, ytd-expander#description, .expandable-video-description-body-main, .expandable-video-description-container, #collapsed-string, #expanded-string, #anchored-panel ytd-text-inline-expander, ${DESKTOP_PANEL}, ${MOBILE_CARD}`;
 const AUTHOR_SELECTOR = `#upload-info.ytd-video-owner-renderer, 
 ytm-slim-owner-renderer div.slim-owner-bylines,  
 div.cbox > a.reel-player-header-channel-endpoint.cbox`;
@@ -9,6 +11,18 @@ const ATTRIBUTED_STRING_SELECTOR = "yt-attributed-string";
 const FORMATTED_STRING_SELECTOR = "yt-formatted-string";
 const SNIPPET_TEXT_SELECTOR =
   "#attributed-snippet-text, #formatted-snippet-text, #plain-snippet-text";
+const ORIGINAL_DESCRIPTION_ATTRIBUTE = "data-ytat-original-description";
+const NATIVE_DESCRIPTION_ATTRIBUTE = "data-ytat-native-description";
+const ORIGINAL_DESCRIPTION_SELECTOR = `[${ORIGINAL_DESCRIPTION_ATTRIBUTE}]`;
+const NATIVE_DESCRIPTION_SELECTOR = `[${NATIVE_DESCRIPTION_ATTRIBUTE}]`;
+const DESCRIPTION_CONTROL_SELECTOR =
+  'button, [role="button"], ytd-video-description-transcript-section-renderer, ytd-video-description-infocards-section-renderer';
+const DESCRIPTION_STYLE_ID = "ytat-description-style";
+const DESCRIPTION_STYLE = `
+  ${NATIVE_DESCRIPTION_SELECTOR} { display: none !important; }
+  ${ORIGINAL_DESCRIPTION_SELECTOR} { display: none; }
+  ${NATIVE_DESCRIPTION_SELECTOR} + ${ORIGINAL_DESCRIPTION_SELECTOR} { display: inline; }
+`;
 const HORIZONTAL_CHAPTERS_SELECTOR =
   "ytd-horizontal-card-list-renderer, ytd-macro-markers-list-renderer, ytm-macro-markers-list-renderer, ytm-horizontal-card-list-renderer";
 const CHAPTER_ITEM_SELECTOR =
@@ -86,6 +100,14 @@ let horizontalChaptersObserver = null;
 function getDescriptionNodes(root = document) {
   const context = root || document;
   const resultSet = new Set();
+  if (location.pathname === "/watch") {
+    const panels = window.YoutubeAntiTranslate.isMobile()
+      ? window.YoutubeAntiTranslate.querySelectorAll(MOBILE_CARD, context)
+      : context.getElementsByTagName(DESKTOP_PANEL);
+    for (const panel of panels) {
+      resultSet.add(panel);
+    }
+  }
 
   // Fast ID lookups
   const idCandidates = [
@@ -826,12 +848,11 @@ async function fetchOriginalDescription() {
     return null;
   }
 
+  const { shortDescription, title } = playerResponse?.videoDetails ?? {};
   return {
     shortDescription:
-      playerResponse?.["videoDetails"]?.shortDescription ||
-      playerResponse?.["videoDetails"]?.title ||
-      null,
-    title: playerResponse?.["videoDetails"]?.title || null,
+      (shortDescription === "" ? title : shortDescription) ?? null,
+    title: title || null,
     channelId: playerResponse?.["videoDetails"]?.channelId || null,
     videoId:
       playerResponse?.["videoDetails"]?.videoId || getCurrentVideoId() || null,
@@ -869,8 +890,11 @@ function fetchOriginalAuthor() {
  * Restores the original (untranslated) description and author name in the DOM and
  * triggers the chapters replacement logic.
  */
-async function restoreOriginalDescriptionAndAuthor() {
-  const settings = await window.YoutubeAntiTranslate.getSettings();
+async function restoreOriginalDescriptionAndAuthor(
+  settings,
+  descriptionContainer,
+) {
+  const videoId = getCurrentVideoId();
 
   const originalDescriptionData =
     settings.untranslateDescription || settings.untranslateChapters
@@ -881,18 +905,17 @@ async function restoreOriginalDescriptionAndAuthor() {
     ? await getTitle(document.location.href)
     : null;
 
-  if (!originalDescriptionData && !originalAuthor && !originalTitle) {
+  const sourceId = originalDescriptionData?.videoId;
+  if (
+    videoId !== getCurrentVideoId() ||
+    (videoId && sourceId && sourceId !== videoId)
+  ) {
     return;
   }
 
-  if (originalDescriptionData.shortDescription) {
+  if (originalDescriptionData?.shortDescription) {
     if (settings.untranslateDescription) {
-      const descriptionCandidates = getDescriptionNodes();
-      const descriptionContainer = descriptionCandidates.find((el) =>
-        window.YoutubeAntiTranslate.isVisible(el, true, false, false),
-      );
-
-      if (descriptionContainer) {
+      if (descriptionContainer.isConnected) {
         if (
           await window.YoutubeAntiTranslate.isWhitelistedChannel(
             "whiteListUntranslateDescription",
@@ -904,7 +927,7 @@ async function restoreOriginalDescriptionAndAuthor() {
           window.YoutubeAntiTranslate.logInfo(
             "Channel is whitelisted, skipping video description untranslation",
           );
-        } else {
+        } else if (videoId === getCurrentVideoId()) {
           updateDescriptionContent(
             descriptionContainer,
             originalDescriptionData.shortDescription,
@@ -930,7 +953,7 @@ async function restoreOriginalDescriptionAndAuthor() {
         window.YoutubeAntiTranslate.logInfo(
           "Channel is whitelisted, skipping video chapters untranslation",
         );
-      } else {
+      } else if (videoId === getCurrentVideoId()) {
         setupChapters(
           originalDescriptionData.shortDescription,
           originalDescriptionData.videoId,
@@ -1011,6 +1034,44 @@ async function handleAuthor(originalAuthor, originalTitle = null) {
   }
 }
 
+function findDescriptionTextContainer(container, selector) {
+  return Array.from(
+    window.YoutubeAntiTranslate.querySelectorAll(selector, container),
+  ).find(
+    (node) =>
+      !node.closest(
+        `${ORIGINAL_DESCRIPTION_SELECTOR}, ${DESCRIPTION_CONTROL_SELECTOR}`,
+      ) &&
+      window.YoutubeAntiTranslate.isVisible(
+        node.matches(NATIVE_DESCRIPTION_SELECTOR) ? node.parentElement : node,
+        false,
+      ),
+  );
+}
+
+function getNativeDescriptionText(textContainer) {
+  return textContainer.matches(ATTRIBUTED_STRING_SELECTOR) &&
+    !textContainer.matches(NATIVE_DESCRIPTION_SELECTOR)
+    ? window.YoutubeAntiTranslate.querySelector(
+        `${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}:not(${ORIGINAL_DESCRIPTION_SELECTOR})`,
+        textContainer,
+      ) || textContainer
+    : textContainer;
+}
+
+function replaceDescriptionText(textContainer, formattedContent) {
+  const nativeText = getNativeDescriptionText(textContainer);
+  if (nativeText.nextElementSibling?.matches(ORIGINAL_DESCRIPTION_SELECTOR)) {
+    nativeText.nextElementSibling.remove();
+  }
+  // YouTube keeps references to these children and renders them after scrolling.
+  // Preserve its nodes and display the original in an adjacent element.
+  const node = formattedContent.cloneNode(true);
+  node.setAttribute(ORIGINAL_DESCRIPTION_ATTRIBUTE, getCurrentVideoId() || "");
+  nativeText.after(node);
+  nativeText.setAttribute(NATIVE_DESCRIPTION_ATTRIBUTE, "");
+}
+
 /**
  * Replaces the translated description shown to the user with the provided original text.
  *
@@ -1018,18 +1079,22 @@ async function handleAuthor(originalAuthor, originalTitle = null) {
  * @param {string} originalText - Original (untranslated) description.
  */
 function updateDescriptionContent(container, originalText) {
+  for (const node of window.YoutubeAntiTranslate.querySelectorAll(
+    ORIGINAL_DESCRIPTION_SELECTOR,
+    container,
+  )) {
+    if (!node.previousElementSibling?.matches(NATIVE_DESCRIPTION_SELECTOR)) {
+      node.remove();
+    }
+  }
   // Find the text containers
-  const mainTextContainer = window.YoutubeAntiTranslate.getFirstVisible(
-    window.YoutubeAntiTranslate.querySelectorAll(
-      `${ATTRIBUTED_STRING_SELECTOR}, ${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}, ${FORMATTED_STRING_SELECTOR}`,
-      container,
-    ),
+  const mainTextContainer = findDescriptionTextContainer(
+    container,
+    `${ATTRIBUTED_STRING_SELECTOR}, ${window.YoutubeAntiTranslate.CORE_ATTRIBUTED_STRING_SELECTOR}, ${FORMATTED_STRING_SELECTOR}`,
   );
-  const snippetTextContainer = window.YoutubeAntiTranslate.getFirstVisible(
-    window.YoutubeAntiTranslate.querySelectorAll(
-      SNIPPET_TEXT_SELECTOR,
-      container,
-    ),
+  const snippetTextContainer = findDescriptionTextContainer(
+    container,
+    SNIPPET_TEXT_SELECTOR,
   );
 
   if (!mainTextContainer && !snippetTextContainer) {
@@ -1040,32 +1105,27 @@ function updateDescriptionContent(container, originalText) {
   }
 
   let formattedContent = null;
-  const originalTextFirstLine = originalText.split("\n")[0];
 
   // Helper function to check if a container needs updating
   function needsUpdate(textContainer) {
-    if (!textContainer || !textContainer.hasChildNodes()) {
+    if (
+      !textContainer ||
+      !getNativeDescriptionText(textContainer).textContent?.trim()
+    ) {
       return false;
     }
 
-    // Check first line comparison
-    if (
-      textContainer.firstChild.hasChildNodes() &&
-      textContainer.firstChild.firstChild.textContent === originalTextFirstLine
-    ) {
-      // If first lines match, create formatted content and do full comparison
+    const originalNode =
+      getNativeDescriptionText(textContainer).nextElementSibling;
+    if (originalNode?.matches(ORIGINAL_DESCRIPTION_SELECTOR)) {
       if (!formattedContent) {
         formattedContent =
           window.YoutubeAntiTranslate.createFormattedContent(originalText);
       }
 
-      // Compare full content
-      return (
-        textContainer.firstChild.textContent !== formattedContent.textContent
-      );
+      return originalNode.textContent !== formattedContent.textContent;
     }
 
-    // First line is different, so update is needed
     return true;
   }
 
@@ -1103,19 +1163,18 @@ function updateDescriptionContent(container, originalText) {
       window.YoutubeAntiTranslate.createFormattedContent(originalText);
   }
 
-  // Update containers that need updating
+  if (!document.getElementById(DESCRIPTION_STYLE_ID)) {
+    const style = document.createElement("style");
+    style.id = DESCRIPTION_STYLE_ID;
+    style.textContent = DESCRIPTION_STYLE;
+    document.head.appendChild(style);
+  }
   if (mainNeedsUpdate && mainTextContainer) {
-    window.YoutubeAntiTranslate.replaceContainerContent(
-      mainTextContainer,
-      formattedContent.cloneNode(true),
-    );
+    replaceDescriptionText(mainTextContainer, formattedContent);
   }
 
   if (snippetNeedsUpdate && snippetTextContainer) {
-    window.YoutubeAntiTranslate.replaceContainerContent(
-      snippetTextContainer,
-      formattedContent.cloneNode(true),
-    );
+    replaceDescriptionText(snippetTextContainer, formattedContent);
   }
 }
 
@@ -1420,8 +1479,24 @@ async function handleDescriptionMutation(mutations) {
     const descriptionElement = getDescriptionNodes().find((el) =>
       window.YoutubeAntiTranslate.isVisible(el, true, false, false),
     );
-    if (descriptionElement && player) {
-      await restoreOriginalDescriptionAndAuthor();
+    if (descriptionElement) {
+      // The next video can reuse the panel before its metadata is available.
+      const id = getCurrentVideoId() || "";
+      for (const native of window.YoutubeAntiTranslate.querySelectorAll(
+        NATIVE_DESCRIPTION_SELECTOR,
+        descriptionElement,
+      )) {
+        const next = native.nextElementSibling;
+        if (next?.getAttribute(ORIGINAL_DESCRIPTION_ATTRIBUTE) !== id) {
+          native.removeAttribute(NATIVE_DESCRIPTION_ATTRIBUTE);
+          if (next?.matches(ORIGINAL_DESCRIPTION_SELECTOR)) {
+            next.remove();
+          }
+        }
+      }
+      if (player) {
+        await restoreOriginalDescriptionAndAuthor(settings, descriptionElement);
+      }
     }
   }
 
@@ -1645,6 +1720,7 @@ function extractVideoDataField(fieldName) {
     }
 
     const visited = new WeakSet();
+    let emptyDescription = null;
 
     function search(obj, depth = 0) {
       if (!obj || typeof obj !== "object" || depth > 20 || visited.has(obj)) {
@@ -1659,15 +1735,14 @@ function extractVideoDataField(fieldName) {
             document.location.href,
           );
 
-        if (
-          videoId &&
-          typeof videoId === "string" &&
-          videoId !== currentVideoId
-        ) {
-          // If the videoId does not match the page this is an Advert
-          // Ignore Advert video data
-        } else {
-          return obj.videoData[fieldName];
+        // Skip other videos and prefer a complete record over a placeholder.
+        if (!videoId || videoId === currentVideoId) {
+          if (obj.videoData[fieldName]) {
+            return obj.videoData[fieldName];
+          }
+          if (videoId && fieldName === "shortDescription") {
+            emptyDescription = "";
+          }
         }
       }
 
@@ -1682,7 +1757,7 @@ function extractVideoDataField(fieldName) {
       return null;
     }
 
-    return search(pubsub);
+    return search(pubsub) ?? emptyDescription;
   } catch (err) {
     window.YoutubeAntiTranslate?.logDebug?.(
       `extractVideoDataField(${fieldName}) failed`,
@@ -1730,13 +1805,15 @@ async function getTitle(url) {
  * @return {Promise<{shortDescription:string|null, title: string|null, channelId: string|null, videoId: string|null}>} The original description or null if it cannot be retrieved.
  */
 async function getDescriptionMobile() {
+  const videoId = getCurrentVideoId();
+  const channelId = extractVideoDataField("channelId");
+  const shortDescription = extractVideoDataField("shortDescription");
+  const title = (await getTitle(document.location.href)) || null;
   return {
-    shortDescription:
-      extractVideoDataField("shortDescription") ||
-      (await getTitle(document.location.href)),
-    title: (await getTitle(document.location.href)) || null,
-    channelId: extractVideoDataField("channelId") || null,
-    videoId: getCurrentVideoId() || null,
+    shortDescription: shortDescription === "" ? title : shortDescription,
+    title,
+    channelId,
+    videoId,
   };
 }
 
